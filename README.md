@@ -34,10 +34,11 @@ If the original Zombie Lane is already on your phone, uninstall it first, becaus
 
 ## What the fix changes, and why
 
-- **Target Android level 9 → 24.** Android 14+ refuses to install apps built for very old versions.
+- **Target Android level 9 → 35.** Android 14+ refuses to install apps built for very old versions, and Play Protect warns "built for an older version of Android" when the target is more than two versions behind the phone. The game now follows the rules that come with that target: screens and receivers declare whether other apps can open them, notification and alarm intents declare that they can't be changed, reminders ask for the notification permission, the old Apache web library is loaded, and the screen layout stays exactly as before.
 - **Removed the 32-bit-only native libraries** (AllJoyn, used only for local Wi-Fi multiplayer). They blocked installation on 64-bit-only phones. That feature is skipped cleanly.
 - **Phone-ID calls** (IMEI and similar) crash on Android 10+. All 13 calls in the game and its SDKs now use a per-app ID that needs no permission. The phone-state permission is gone.
 - **Reminder notifications** used an Android method removed in Android 6. They're rebuilt on current APIs.
+- **Removed the dead ad offers.** The "FREE" button on the main screen and the "FREE CASH" offer in the Market only ever said "No ads available", because the video-ad network is gone.
 - **Dead servers** (game, assets, analytics) now point at the phone's own closed port. Requests fail instantly into the game's built-in offline mode, and can never reach whoever registers those old domains later.
 
 All new code is in `files/`. Every edit to the original code is in `build.py`, with comments.

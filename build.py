@@ -17,12 +17,15 @@ import hashlib, os, re, shutil, subprocess, sys, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOLS = os.path.join(HERE, "tools")
+# Apktool's copy of Android's framework, kept inside the kit so an older copy
+# cached by another Apktool install can't be picked up instead.
+FRAMEWORK = os.path.join(TOOLS, "framework")
 WORK = os.path.join(HERE, "work")
 OUT = os.path.join(HERE, "output")
 
 # Pinned tool versions, checked by SHA-256 after download.
-APKTOOL = ("https://github.com/iBotPeaches/Apktool/releases/download/v2.10.0/apktool_2.10.0.jar",
-           "apktool_2.10.0.jar", "c0350abbab5314248dfe2ee0c907def4edd14f6faef1f5d372d3d4abd28f0431")
+APKTOOL = ("https://github.com/iBotPeaches/Apktool/releases/download/v2.12.1/apktool_2.12.1.jar",
+           "apktool_2.12.1.jar", "66cf4524a4a45a7f56567d08b2c9b6ec237bcdd78cee69fd4a59c8a0243aeafa")
 SIGNER = ("https://github.com/patrickfav/uber-apk-signer/releases/download/v1.3.0/uber-apk-signer-1.3.0.jar",
           "uber-apk-signer-1.3.0.jar", "e1299fd6fcf4da527dd53735b56127e8ea922a321128123b9c32d619bba1d835")
 # The APK this kit was made and tested against (APKPure "Zombie Lane_1.0.33").
@@ -105,9 +108,12 @@ def apply_fix(root):
     """Root-cause fixes so the 2012 game installs and runs on current Android."""
     S = "smali/com/dchoc/"
 
-    # 1. Target a current-enough Android level (14+ refuses targetSdk < 23/24).
+    # 1. Target Android 15 (API 35). Android 14+ refuses very old targets, and
+    #    Play Protect warns "built for an older version of Android" when the
+    #    target is more than 2 levels below the phone's. Step 6 makes the game
+    #    follow the rules that come with this target.
     edit(root, "apktool.yml", "sdkInfo:\n  minSdkVersion: 9\n",
-         "sdkInfo:\n  minSdkVersion: 16\n  targetSdkVersion: 24\n")
+         "sdkInfo:\n  minSdkVersion: 16\n  targetSdkVersion: 35\n")
 
     # 2. The only native code is 32-bit AllJoyn (local Wi-Fi multiplayer). It
     #    blocks install on 64-bit-only phones, so remove it and only start that
@@ -176,6 +182,68 @@ def apply_fix(root):
          "    :cond_0\n    :cond_1\n    sput-boolean v3, Lcom/dchoc/spriteobject/AssetServerConnectionVerifier;->smGotResponse:Z\n\n"
          "    return-void")
 
+    # 6. Rules that come with targeting Android 15.
+    M = "AndroidManifest.xml"
+    #  - Components with intent filters must say whether other apps can start
+    #    them (Android 12). The game's screen must be reachable from the
+    #    launcher; the dead billing receiver needn't be reachable at all.
+    #  - The game draws its own full-screen layout, so opt out of the forced
+    #    edge-to-edge drawing of Android 15 (theme below), keeping the screen
+    #    exactly as before.
+    edit(root, M, '<activity android:configChanges="keyboard|keyboardHidden|orientation" '
+                  'android:label="@string/app_name" android:name=".DCiDead" ',
+         '<activity android:configChanges="keyboard|keyboardHidden|orientation" android:exported="true" '
+         'android:theme="@style/ZombieLaneTheme" android:label="@string/app_name" android:name=".DCiDead" ')
+    edit(root, M, '<receiver android:name=".BillingReceiver">',
+         '<receiver android:exported="false" android:name=".BillingReceiver">')
+    #  - Apache HTTP left Android's built-in classes (Android 9); the game's
+    #    SDKs still use it. Plain-http blocking (Android 9) is turned off to
+    #    keep the same instant offline fallback for the dead servers.
+    edit(root, M, '<application android:debuggable="false" ',
+         '<application android:usesCleartextTraffic="true" android:debuggable="false" ')
+    edit(root, M, '    </application>\n',
+         '        <uses-library android:name="org.apache.http.legacy" android:required="false"/>\n'
+         '    </application>\n')
+    #  - Reminder notifications need a runtime permission (Android 13); Compat
+    #    asks for it once.
+    edit(root, M, '    <uses-permission android:name="android.permission.INTERNET"/>\n',
+         '    <uses-permission android:name="android.permission.INTERNET"/>\n'
+         '    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>\n')
+    theme = '<style name="ZombieLaneTheme" parent="@android:style/Theme.DeviceDefault.Light.DarkActionBar"'
+    edit(root, "res/values/styles.xml", "</resources>", "    %s />\n</resources>" % theme)
+    os.makedirs(os.path.join(root, "res/values-v35"), exist_ok=True)
+    with open(os.path.join(root, "res/values-v35/styles.xml"), "w", encoding="utf-8") as f:
+        f.write('<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    %s>\n'
+                '        <item name="android:windowOptOutEdgeToEdgeEnforcement">true</item>\n'
+                '    </style>\n</resources>\n' % theme)
+    #  - A PendingIntent must say whether it is mutable (Android 12), and a
+    #    receiver registered in code whether it is exported (Android 14).
+    #    Route every call in the app and its SDKs to the Compat layer.
+    pi = re.compile(r"invoke-static \{([^}]*)\}, Landroid/app/PendingIntent;->"
+                    r"(getActivity|getBroadcast|getService|getActivities)\(([^)]*)\)Landroid/app/PendingIntent;")
+    n = edit_all_smali(root, lambda t: pi.subn(
+        r"invoke-static {\1}, Lcom/dchoc/compat/Compat;->\2(\3)Landroid/app/PendingIntent;", t))
+    if n != 9:
+        sys.exit("ERROR: expected 9 PendingIntent calls, found %d" % n)
+    rr = re.compile(r"invoke-virtual \{([vp]\d+, [vp]\d+, [vp]\d+)\}, L[^;]+;->registerReceiver\("
+                    r"Landroid/content/BroadcastReceiver;Landroid/content/IntentFilter;\)Landroid/content/Intent;")
+    n = edit_all_smali(root, lambda t: rr.subn(
+        r"invoke-static {\1}, Lcom/dchoc/compat/Compat;->registerReceiver(Landroid/content/Context;"
+        r"Landroid/content/BroadcastReceiver;Landroid/content/IntentFilter;)Landroid/content/Intent;", t))
+    if n != 6:
+        sys.exit("ERROR: expected 6 registerReceiver calls, found %d" % n)
+
+    # 7. The video-ad network is gone, so the "FREE" button on the right of the
+    #    main screen and the "FREE CASH" offer in the Market (product 8) only
+    #    ever say "No ads available". Leave both out.
+    edit(root, S + "hud/HUDGame.smali",
+         "    iget-object v0, p0, Lcom/dchoc/hud/HUDGame;->mButtonFreeEnergy:Lcom/dchoc/hud/HUDButton;\n\n"
+         "    invoke-virtual {p0, v0}, Lcom/dchoc/hud/HUDGame;->addObject(Lcom/dchoc/hud/HUDObject;)V\n", "")
+    edit(root, S + "windows/WindowMarket.smali",
+         "    invoke-virtual {v4}, Lcom/dchoc/toolkit/Product;->getDchocId()I\n\n    move-result v4\n\n",
+         "    invoke-virtual {v4}, Lcom/dchoc/toolkit/Product;->getDchocId()I\n\n    move-result v4\n\n"
+         "    const/16 v5, 0x8\n\n    if-eq v4, v5, :goto_1\n\n")
+
 
 def apply_mod(root):
     """Cheats for an abandoned game whose shop and friends are gone."""
@@ -235,7 +303,7 @@ def apply_mod(root):
 
 def build(src_dir, name, apktool, signer):
     unsigned = os.path.join(WORK, name + "-unsigned.apk")
-    run("java", "-jar", apktool, "b", src_dir, "-o", unsigned)
+    run("java", "-jar", apktool, "b", "-p", FRAMEWORK, src_dir, "-o", unsigned)
     run("java", "-jar", signer, "-a", unsigned, "-o", OUT, "--ks", KEYSTORE, "--ksAlias", KEY_ALIAS,
         "--ksPass", KEY_PASS, "--ksKeyPass", KEY_PASS, "--allowResign")
     signed = os.path.join(OUT, name + "-aligned-signed.apk")
@@ -285,7 +353,7 @@ def main():
     shutil.rmtree(WORK, ignore_errors=True)
     os.makedirs(OUT, exist_ok=True)
     fixed, modded = os.path.join(WORK, "fixed"), os.path.join(WORK, "modded")
-    run("java", "-jar", apktool, "d", "-f", apk, "-o", fixed)
+    run("java", "-jar", apktool, "d", "-f", "-p", FRAMEWORK, apk, "-o", fixed)
     apply_fix(fixed)
     put(fixed, "smali/com/dchoc/compat/Compat.smali", "fixed/Compat.smali")
     shutil.copytree(fixed, modded)

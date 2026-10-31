@@ -10,7 +10,14 @@
 #  - isAllJoynAvailable(): local Wi-Fi multiplayer needs 32-bit-only native
 #    libraries. Only start that service if the library can actually load.
 #  - onActivityCreate(): keep the main-thread networking rules the game was
-#    written for (targetSdk 9) and register a notification channel (API 26+).
+#    written for (targetSdk 9), register a notification channel (API 26+) and
+#    ask for the notification permission (Android 13+ needs it at runtime).
+#  - getActivity/getBroadcast/getService/getActivities(): Android 12+ rejects
+#    a PendingIntent that doesn't say whether it is mutable. Every caller is
+#    redirected here; unless the caller chose, it is made immutable.
+#  - registerReceiver(): Android 14+ requires receivers registered in code to
+#    say whether other apps may reach them. Every caller is redirected here and
+#    keeps the old behaviour (exported).
 
 .field public static final CHANNEL_ID:Ljava/lang/String; = "zombielane_reminders"
 
@@ -140,7 +147,171 @@
     :goto_channel
     invoke-static {p0}, Lcom/dchoc/compat/Compat;->ensureNotificationChannel(Landroid/content/Context;)V
 
+    invoke-static {p0}, Lcom/dchoc/compat/Compat;->requestNotificationPermission(Landroid/content/Context;)V
+
     return-void
+.end method
+
+.method public static requestNotificationPermission(Landroid/content/Context;)V
+    .locals 4
+
+    sget v0, Landroid/os/Build$VERSION;->SDK_INT:I
+
+    const/16 v1, 0x21
+
+    if-lt v0, v1, :cond_0
+
+    instance-of v0, p0, Landroid/app/Activity;
+
+    if-eqz v0, :cond_0
+
+    const-string v0, "android.permission.POST_NOTIFICATIONS"
+
+    :try_start_0
+    invoke-virtual {p0, v0}, Landroid/content/Context;->checkSelfPermission(Ljava/lang/String;)I
+
+    move-result v1
+
+    if-eqz v1, :cond_0
+
+    const/4 v1, 0x1
+
+    new-array v1, v1, [Ljava/lang/String;
+
+    const/4 v2, 0x0
+
+    aput-object v0, v1, v2
+
+    check-cast p0, Landroid/app/Activity;
+
+    const/16 v3, 0x5a1
+
+    invoke-virtual {p0, v1, v3}, Landroid/app/Activity;->requestPermissions([Ljava/lang/String;I)V
+    :try_end_0
+    .catch Ljava/lang/Throwable; {:try_start_0 .. :try_end_0} :cond_0
+
+    :cond_0
+    return-void
+.end method
+
+# PendingIntent flags: add FLAG_IMMUTABLE (API 23+) unless the caller already
+# chose FLAG_IMMUTABLE or FLAG_MUTABLE.
+.method private static piFlags(I)I
+    .locals 2
+
+    sget v0, Landroid/os/Build$VERSION;->SDK_INT:I
+
+    const/16 v1, 0x17
+
+    if-lt v0, v1, :cond_0
+
+    const/high16 v0, 0x6000000
+
+    and-int/2addr v0, p0
+
+    if-nez v0, :cond_0
+
+    const/high16 v0, 0x4000000
+
+    or-int/2addr p0, v0
+
+    :cond_0
+    return p0
+.end method
+
+.method public static getActivity(Landroid/content/Context;ILandroid/content/Intent;I)Landroid/app/PendingIntent;
+    .locals 1
+
+    invoke-static {p3}, Lcom/dchoc/compat/Compat;->piFlags(I)I
+
+    move-result v0
+
+    invoke-static {p0, p1, p2, v0}, Landroid/app/PendingIntent;->getActivity(Landroid/content/Context;ILandroid/content/Intent;I)Landroid/app/PendingIntent;
+
+    move-result-object v0
+
+    return-object v0
+.end method
+
+.method public static getBroadcast(Landroid/content/Context;ILandroid/content/Intent;I)Landroid/app/PendingIntent;
+    .locals 1
+
+    invoke-static {p3}, Lcom/dchoc/compat/Compat;->piFlags(I)I
+
+    move-result v0
+
+    invoke-static {p0, p1, p2, v0}, Landroid/app/PendingIntent;->getBroadcast(Landroid/content/Context;ILandroid/content/Intent;I)Landroid/app/PendingIntent;
+
+    move-result-object v0
+
+    return-object v0
+.end method
+
+.method public static getService(Landroid/content/Context;ILandroid/content/Intent;I)Landroid/app/PendingIntent;
+    .locals 1
+
+    invoke-static {p3}, Lcom/dchoc/compat/Compat;->piFlags(I)I
+
+    move-result v0
+
+    invoke-static {p0, p1, p2, v0}, Landroid/app/PendingIntent;->getService(Landroid/content/Context;ILandroid/content/Intent;I)Landroid/app/PendingIntent;
+
+    move-result-object v0
+
+    return-object v0
+.end method
+
+.method public static getActivities(Landroid/content/Context;I[Landroid/content/Intent;I)Landroid/app/PendingIntent;
+    .locals 1
+
+    invoke-static {p3}, Lcom/dchoc/compat/Compat;->piFlags(I)I
+
+    move-result v0
+
+    invoke-static {p0, p1, p2, v0}, Landroid/app/PendingIntent;->getActivities(Landroid/content/Context;I[Landroid/content/Intent;I)Landroid/app/PendingIntent;
+
+    move-result-object v0
+
+    return-object v0
+.end method
+
+.method public static getActivities(Landroid/content/Context;I[Landroid/content/Intent;ILandroid/os/Bundle;)Landroid/app/PendingIntent;
+    .locals 1
+
+    invoke-static {p3}, Lcom/dchoc/compat/Compat;->piFlags(I)I
+
+    move-result v0
+
+    invoke-static {p0, p1, p2, v0, p4}, Landroid/app/PendingIntent;->getActivities(Landroid/content/Context;I[Landroid/content/Intent;ILandroid/os/Bundle;)Landroid/app/PendingIntent;
+
+    move-result-object v0
+
+    return-object v0
+.end method
+
+.method public static registerReceiver(Landroid/content/Context;Landroid/content/BroadcastReceiver;Landroid/content/IntentFilter;)Landroid/content/Intent;
+    .locals 2
+
+    sget v0, Landroid/os/Build$VERSION;->SDK_INT:I
+
+    const/16 v1, 0x21
+
+    if-lt v0, v1, :cond_0
+
+    const/4 v0, 0x2
+
+    invoke-virtual {p0, p1, p2, v0}, Landroid/content/Context;->registerReceiver(Landroid/content/BroadcastReceiver;Landroid/content/IntentFilter;I)Landroid/content/Intent;
+
+    move-result-object v0
+
+    return-object v0
+
+    :cond_0
+    invoke-virtual {p0, p1, p2}, Landroid/content/Context;->registerReceiver(Landroid/content/BroadcastReceiver;Landroid/content/IntentFilter;)Landroid/content/Intent;
+
+    move-result-object v0
+
+    return-object v0
 .end method
 
 .method public static ensureNotificationChannel(Landroid/content/Context;)V
