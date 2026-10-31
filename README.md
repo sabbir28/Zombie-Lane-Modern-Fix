@@ -13,29 +13,20 @@
 
 ### Windows
 
-1. **Install Python.** Download it from [python.org](https://www.python.org/downloads/) and run the installer. On the first screen, tick the box **"Add python.exe to PATH"** before clicking **Install Now**.
-2. **Install Java.** Download the installer from [Adoptium](https://adoptium.net/) (the big download button) and run it, keeping the default options.
-3. **Download this kit.** At the top of this page, click the green **Code** button, then **Download ZIP**. Open your Downloads folder, right-click the ZIP file and choose **Extract All**. This gives you a normal folder containing a file called `build` (or `build.bat`).
-4. **Start the build.** Open a second File Explorer window showing where your Zombie Lane APK file is. Click the APK and hold the mouse button down, move it on top of the `build` file in the kit folder, and let go. A black window opens and shows progress. The first run takes a few minutes.
-5. **Get your APKs.** When the black window says **Done**, press any key to close it. Open the `output` folder inside the kit folder. You'll find two files:
+1. Install [Python](https://www.python.org/downloads/) (tick **"Add python.exe to PATH"** in the installer) and [Java](https://adoptium.net/).
+2. Click the green **Code** button above, then **Download ZIP**. Right-click the ZIP and choose **Extract All**.
+3. Put your Zombie Lane APK in the extracted folder, next to `build`.
+4. Double-click `build`. When it says **Done**, your APKs are in the `output` folder:
    - `zombielane-fixed.apk`: the original game, working on modern phones.
-   - `zombielane-modded.apk`: the same, plus the mod described below.
+   - `zombielane-modded.apk`: the same, plus the mod below.
 
-   Copy the one you want to your phone (USB cable, Google Drive, etc.), tap it on the phone, and allow installing from that source if Android asks.
+Copy one to your phone and tap it to install.
 
 ### Mac or Linux
 
-Install Python 3 and Java 11 or newer, download and unzip this kit, open a terminal in the kit folder and run:
+Install Python 3 and Java 11+, download and unzip this kit, put your APK in the folder, then run `python3 build.py` there.
 
-```
-python3 build.py "path/to/Zombie Lane_1.0.33_Apkpure.apk"
-```
-
-The APKs appear in the `output` folder.
-
-### If something goes wrong
-
-The black window stays open and explains what happened. The most common causes are Python or Java not being installed (or the "Add to PATH" box not being ticked: reinstall Python and tick it), or a different version of the APK.
+If something is missing, the window tells you what and how to fix it.
 
 On its first run the script downloads two well-known open-source tools, [Apktool](https://github.com/iBotPeaches/Apktool) 2.10.0 and [uber-apk-signer](https://github.com/patrickfav/uber-apk-signer) 1.3.0, and checks their SHA-256. It also creates `my-signing-key.jks`. **Keep that file.** Later builds signed with it install over the top and keep your save. Both builds share it, so you can switch between fixed and modded without losing progress.
 

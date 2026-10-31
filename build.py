@@ -9,7 +9,9 @@ Turns YOUR OWN copy of the original Zombie Lane 1.0.33 APK into:
 
 No game files are included in this kit. Needs Python 3.8+ and Java 11+.
 
-Usage:  python build.py "path/to/Zombie Lane_1.0.33.apk"
+Usage:  put the APK in this folder and run build.bat (Windows) or
+        python3 build.py (Mac/Linux). You can also pass the APK's path:
+        python3 build.py "path/to/Zombie Lane_1.0.33.apk"
 """
 import hashlib, os, re, shutil, subprocess, sys, urllib.request
 
@@ -244,10 +246,31 @@ def build(src_dir, name, apktool, signer):
     print("Built", final)
 
 
+def find_apk():
+    """The APK passed on the command line, or the one sitting next to this script."""
+    if len(sys.argv) > 1:
+        if os.path.isfile(sys.argv[1]):
+            return sys.argv[1]
+        sys.exit("Can't find the file %s" % sys.argv[1])
+    apks = [os.path.join(HERE, f) for f in sorted(os.listdir(HERE)) if f.lower().endswith(".apk")]
+    if len(apks) == 1:
+        return apks[0]
+    if not apks:
+        sys.exit("No APK found. Put your Zombie Lane 1.0.33 APK in this folder:\n  %s\n"
+                 "then run build again." % HERE)
+    known = [a for a in apks if sha256(a) == KNOWN_APK_SHA256]
+    if len(known) == 1:
+        return known[0]
+    sys.exit("Found more than one APK in this folder. Leave only your Zombie Lane 1.0.33 APK "
+             "here and run build again:\n  " + "\n  ".join(os.path.basename(a) for a in apks))
+
+
 def main():
-    if len(sys.argv) != 2 or not os.path.isfile(sys.argv[1]):
-        sys.exit(__doc__)
-    apk = sys.argv[1]
+    if shutil.which("java") is None or shutil.which("keytool") is None:
+        sys.exit("Java isn't installed (or isn't on PATH). Install it from https://adoptium.net/ "
+                 "and run build again.")
+    apk = find_apk()
+    print("Using", os.path.basename(apk))
     if sha256(apk) != KNOWN_APK_SHA256:
         print("Note: this APK is not the exact file the kit was tested with. "
               "Continuing; the build stops safely if a patch does not fit.")
