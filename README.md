@@ -18,7 +18,7 @@
 3. Put your Zombie Lane APK in the extracted folder, next to `build`.
 4. Double-click `build`. When it says **Done**, your APKs are in the `output` folder:
    - `zombielane-fixed.apk`: the original game, working on modern phones.
-   - `zombielane-modded.apk`: the same, plus the mod below.
+   - `zombielane-modded.apk`: the same, plus [the mod](#what-the-mod-adds).
 
 Copy one to your phone and tap it to install.
 
@@ -41,6 +41,18 @@ If the original Zombie Lane is already on your phone, uninstall it first, becaus
 - **Dead servers** (game, assets, analytics) now point at the phone's own closed port. Requests fail instantly into the game's built-in offline mode, and can never reach whoever registers those old domains later.
 
 All new code is in `files/`. Every edit to the original code is in `build.py`, with comments.
+
+## What the mod adds
+
+The game's shop and friend features are gone, so the mod makes up for them:
+
+- **Unlimited energy.** Energy never runs out.
+- **+10 Cash every day.** Given the first time you play each day, with a pop-up message.
+- **Half-price Cash items.** Anything that costs Cash costs half (rounded up).
+- **1-Cash skips for friend missions.** Mission goals that need neighbours (visiting, hiring, and so on) can be skipped for 1 Cash. Other mission skips cost half.
+- **Energy Drinks in the Market.** They used to be gifts from friends only. Now you can buy them with Food.
+
+The modded build installs over the fixed one (and back) without losing your save.
 
 ## What still doesn't work
 
