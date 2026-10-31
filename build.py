@@ -1,0 +1,277 @@
+#!/usr/bin/env python3
+"""Zombie Lane 1.0.33 (Digital Chocolate, 2012) - modern Android patch kit.
+
+Turns YOUR OWN copy of the original Zombie Lane 1.0.33 APK into:
+  * zombielane-fixed.apk   - runs on current phones (Android 14+, 64-bit-only)
+  * zombielane-modded.apk  - the fix plus unlimited energy, +10 Cash a day,
+                             half-price Cash items and 1-Cash skips for
+                             friend-only mission goals
+
+No game files are included in this kit. Needs Python 3.8+ and Java 11+.
+
+Usage:  python build.py "path/to/Zombie Lane_1.0.33.apk"
+"""
+import hashlib, os, re, shutil, subprocess, sys, urllib.request
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+TOOLS = os.path.join(HERE, "tools")
+WORK = os.path.join(HERE, "work")
+OUT = os.path.join(HERE, "output")
+
+# Pinned tool versions, checked by SHA-256 after download.
+APKTOOL = ("https://github.com/iBotPeaches/Apktool/releases/download/v2.10.0/apktool_2.10.0.jar",
+           "apktool_2.10.0.jar", "c0350abbab5314248dfe2ee0c907def4edd14f6faef1f5d372d3d4abd28f0431")
+SIGNER = ("https://github.com/patrickfav/uber-apk-signer/releases/download/v1.3.0/uber-apk-signer-1.3.0.jar",
+          "uber-apk-signer-1.3.0.jar", "e1299fd6fcf4da527dd53735b56127e8ea922a321128123b9c32d619bba1d835")
+# The APK this kit was made and tested against (APKPure "Zombie Lane_1.0.33").
+KNOWN_APK_SHA256 = "39b93f6f5409a3e9f84a47efdd23e3067333117bc5edad6c27887091ebda0ad6"
+
+KEYSTORE = os.path.join(HERE, "my-signing-key.jks")
+KEY_ALIAS, KEY_PASS = "zombielane", "zombielane"
+
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def fetch(tool):
+    url, name, digest = tool
+    path = os.path.join(TOOLS, name)
+    if not os.path.exists(path):
+        os.makedirs(TOOLS, exist_ok=True)
+        print("Downloading", name, "...")
+        urllib.request.urlretrieve(url, path + ".part")
+        os.replace(path + ".part", path)
+    if sha256(path) != digest:
+        os.remove(path)
+        sys.exit("ERROR: %s failed its checksum and was deleted. Run again." % name)
+    return path
+
+
+def run(*cmd):
+    subprocess.run(cmd, check=True)
+
+
+# ---------------------------------------------------------------- edits ----
+
+def edit(root, rel, old, new):
+    """Replace one exact block of text, which must occur exactly once."""
+    path = os.path.join(root, rel)
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    if text.count(old) != 1:
+        sys.exit("ERROR: patch does not fit %s - is this the 1.0.33 APK?" % rel)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text.replace(old, new))
+
+
+def edit_all_smali(root, func):
+    """Run func(text) -> (text, count) over every smali file; return total count."""
+    total = 0
+    for d, _, files in os.walk(os.path.join(root, "smali")):
+        for name in files:
+            if not name.endswith(".smali"):
+                continue
+            path = os.path.join(d, name)
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+            new, n = func(text)
+            if n:
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(new)
+                total += n
+    return total
+
+
+def put(root, rel, src_name, append_name=None):
+    dst = os.path.join(root, rel)
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    with open(os.path.join(HERE, "files", src_name), encoding="utf-8") as f:
+        text = f.read()
+    if append_name:
+        with open(os.path.join(HERE, "files", append_name), encoding="utf-8") as f:
+            text += f.read()
+    with open(dst, "w", encoding="utf-8") as f:
+        f.write(text)
+
+
+def apply_fix(root):
+    """Root-cause fixes so the 2012 game installs and runs on current Android."""
+    S = "smali/com/dchoc/"
+
+    # 1. Target a current-enough Android level (14+ refuses targetSdk < 23/24).
+    edit(root, "apktool.yml", "sdkInfo:\n  minSdkVersion: 9\n",
+         "sdkInfo:\n  minSdkVersion: 16\n  targetSdkVersion: 24\n")
+
+    # 2. The only native code is 32-bit AllJoyn (local Wi-Fi multiplayer). It
+    #    blocks install on 64-bit-only phones, so remove it and only start that
+    #    service when its library can actually load.
+    shutil.rmtree(os.path.join(root, "lib"), ignore_errors=True)
+    edit(root, S + "AlljoynBridge.smali",
+         ".method public startService()V\n    .locals 3\n\n"
+         "    iget-object v0, p0, Lcom/dchoc/AlljoynBridge;->mRunningService:Landroid/content/ComponentName;\n",
+         ".method public startService()V\n    .locals 3\n\n"
+         "    invoke-static {}, Lcom/dchoc/compat/Compat;->isAllJoynAvailable()Z\n\n"
+         "    move-result v0\n\n    if-eqz v0, :cond_0\n\n"
+         "    iget-object v0, p0, Lcom/dchoc/AlljoynBridge;->mRunningService:Landroid/content/ComponentName;\n")
+
+    # 3. Phone IDs (IMEI etc.) are blocked on Android 10+ and crash the game.
+    #    Route every call in the app and its SDKs to the Compat layer.
+    pat = re.compile(r"invoke-virtual \{([vp]\d+)\}, Landroid/telephony/TelephonyManager;->"
+                     r"(getDeviceId|getSubscriberId|getLine1Number)\(\)Ljava/lang/String;")
+    n = edit_all_smali(root, lambda t: pat.subn(
+        lambda m: "invoke-static {%s}, Lcom/dchoc/compat/Compat;->%s(Landroid/telephony/TelephonyManager;)"
+                  "Ljava/lang/String;" % (m.group(1), m.group(2)), t))
+    if n != 13:
+        sys.exit("ERROR: expected 13 phone-ID calls, found %d" % n)
+    edit(root, "AndroidManifest.xml",
+         '    <uses-permission android:name="android.permission.READ_PHONE_STATE"/>\n', "")
+
+    # 4. Keep the main-thread networking rules the game was written for, and
+    #    add the Compat layer + a notification receiver rebuilt on current APIs
+    #    (the old one used a method removed in Android 6 and crashed).
+    edit(root, "smali/javax/microedition/midlet/MIDlet.smali",
+         "    invoke-super {p0, p1}, Landroid/app/Activity;->onCreate(Landroid/os/Bundle;)V\n\n",
+         "    invoke-super {p0, p1}, Landroid/app/Activity;->onCreate(Landroid/os/Bundle;)V\n\n"
+         "    invoke-static {p0}, Lcom/dchoc/compat/Compat;->onActivityCreate(Landroid/content/Context;)V\n\n")
+    put(root, S + "idead/notifications/LocalNotificationReceiver.smali", "fixed/LocalNotificationReceiver.smali")
+
+    # 5. Digital Chocolate's servers are gone. Point them at the phone's own
+    #    closed port so requests fail instantly into the game's offline mode
+    #    (and can never reach whoever registers those domains later).
+    dead = {
+        "http://idead.dchoc.com/dead/": "http://127.0.0.1:9/dead/",
+        "http://idead-stage.dchoc.com:8080/dead/": "http://127.0.0.1:9/dead/",
+        "http://192.168.44.163:8080/dead/": "http://127.0.0.1:9/dead/",
+        "http://dcassets2-a.cdngc.net/adead/1_0_6/": "http://127.0.0.1:9/adead/1_0_6/",
+        "http://dchoc1-a.akamaihd.net/adead/": "http://127.0.0.1:9/adead/",
+        "http://dchoc1-a.akamaihd.net/adead/DEV/TEST_03/": "http://127.0.0.1:9/adead/DEV/TEST_03/",
+    }
+    for host in ("crm-dev", "crm-stage", "crm", "federal", "federaldev", "federalstage"):
+        dead[host + ".digitalchocolate.com"] = "127.0.0.1:9"
+    for host in ("federal", "federaldev", "federalstage"):
+        for p in ("account/track_start_mobile_session", "payment/track_mobile_purchase"):
+            dead["http://%s.digitalchocolate.com/%s" % (host, p)] = "http://127.0.0.1:9/" + p
+
+    def repl(t):
+        n = 0
+        for old, new in dead.items():
+            q = '"%s"' % old
+            c = t.count(q)
+            if c:
+                t, n = t.replace(q, '"%s"' % new), n + c
+        return t, n
+    edit_all_smali(root, repl)
+
+    # The asset-server check waited 10 s unless the server answered "200 OK".
+    edit(root, S + "spriteobject/AssetServerConnectionVerifier.smali",
+         "    :cond_0\n    sput-boolean v3, Lcom/dchoc/spriteobject/AssetServerConnectionVerifier;->smGotResponse:Z\n\n"
+         "    :cond_1\n    return-void",
+         "    :cond_0\n    :cond_1\n    sput-boolean v3, Lcom/dchoc/spriteobject/AssetServerConnectionVerifier;->smGotResponse:Z\n\n"
+         "    return-void")
+
+
+def apply_mod(root):
+    """Cheats for an abandoned game whose shop and friends are gone."""
+    S = "smali/com/dchoc/idead/"
+    put(root, "smali/com/dchoc/compat/Compat.smali", "fixed/Compat.smali", "modded/Compat-mod-addon.smali")
+    put(root, "smali/com/dchoc/compat/Compat$DailyGiftToast.smali", "modded/DailyGiftToast.smali")
+
+    # Unlimited energy, and the daily Cash gift runs from the profile tick.
+    edit(root, S + "player/PlayerProfile.smali",
+         ".method public static removeEnergy(I)V\n    .locals 4\n",
+         ".method public static removeEnergy(I)V\n    .locals 4\n\n"
+         "    # Mod: unlimited energy. Actions never use up energy.\n    return-void\n")
+    edit(root, S + "player/PlayerProfile.smali",
+         ".method public static logicUpdate(I)I\n    .locals 6\n",
+         ".method public static logicUpdate(I)I\n    .locals 6\n\n"
+         "    invoke-static {}, Lcom/dchoc/compat/Compat;->onProfileTick()V\n")
+
+    # Half-price Cash items and Cash crop revives.
+    edit(root, S + "items/Item.smali",
+         ".method public getPrice()I\n    .locals 1\n\n    iget v0, p0, Lcom/dchoc/idead/items/Item;->mPrice:I\n\n    return v0",
+         ".method public getPrice()I\n    .locals 2\n\n    iget v0, p0, Lcom/dchoc/idead/items/Item;->mPrice:I\n\n"
+         "    iget v1, p0, Lcom/dchoc/idead/items/Item;->mCurrency:I\n\n"
+         "    invoke-static {v0, v1}, Lcom/dchoc/compat/Compat;->adjustPrice(II)I\n\n    move-result v0\n\n    return v0")
+    edit(root, S + "items/FarmingItem.smali",
+         ".method public getRevivePriceCoins()I\n    .locals 1\n\n"
+         "    iget v0, p0, Lcom/dchoc/idead/items/FarmingItem;->mRevivePriceCoins:I\n\n    return v0",
+         ".method public getRevivePriceCoins()I\n    .locals 2\n\n"
+         "    iget v0, p0, Lcom/dchoc/idead/items/FarmingItem;->mRevivePriceCoins:I\n\n"
+         "    iget v1, p0, Lcom/dchoc/idead/items/FarmingItem;->mReviveCurrency:I\n\n"
+         "    invoke-static {v0, v1}, Lcom/dchoc/compat/Compat;->adjustPrice(II)I\n\n    move-result v0\n\n    return v0")
+
+    # Mission goal skips: 1 Cash for friend-only goals, half price otherwise.
+    edit(root, S + "missions/MissionObjective.smali",
+         ".method public getUnlockPrice()I\n    .locals 1\n\n"
+         "    iget v0, p0, Lcom/dchoc/idead/missions/MissionObjective;->mUnlockPrice:I\n\n    return v0",
+         ".method public getUnlockPrice()I\n    .locals 4\n\n"
+         "    iget v0, p0, Lcom/dchoc/idead/missions/MissionObjective;->mUnlockPrice:I\n\n"
+         "    iget v1, p0, Lcom/dchoc/idead/missions/MissionObjective;->mUnlockCurrency:I\n\n"
+         "    iget v2, p0, Lcom/dchoc/idead/missions/MissionObjective;->mType:I\n\n"
+         "    iget v3, p0, Lcom/dchoc/idead/missions/MissionObjective;->mSubType:I\n\n"
+         "    invoke-static {v0, v1, v2, v3}, Lcom/dchoc/compat/Compat;->adjustObjectiveUnlockPrice(IIII)I\n\n"
+         "    move-result v0\n\n    return v0")
+
+    # Energy Drinks were gift-only; sell them in the Market for their Food price.
+    edit(root, S + "items/EdibleItem.smali",
+         "    iput v0, p0, Lcom/dchoc/idead/items/EdibleItem;->mIconAnimationID:I\n\n    return-void",
+         "    iput v0, p0, Lcom/dchoc/idead/items/EdibleItem;->mIconAnimationID:I\n\n"
+         "    # Mod: Energy Drinks (subtype 1931) only came as gifts from friends.\n"
+         "    # Sell them in the Market for the Food price already in the game data.\n"
+         "    iget v0, p0, Lcom/dchoc/idead/items/EdibleItem;->mSubType:I\n\n"
+         "    const/16 p1, 0x78b\n\n    if-ne v0, p1, :cond_mod_done\n\n    const/4 v0, 0x1\n\n"
+         "    iput-boolean v0, p0, Lcom/dchoc/idead/items/EdibleItem;->mShopItem:Z\n\n"
+         "    :cond_mod_done\n    return-void")
+
+
+# ----------------------------------------------------------------- main ----
+
+def build(src_dir, name, apktool, signer):
+    unsigned = os.path.join(WORK, name + "-unsigned.apk")
+    run("java", "-jar", apktool, "b", src_dir, "-o", unsigned)
+    run("java", "-jar", signer, "-a", unsigned, "-o", OUT, "--ks", KEYSTORE, "--ksAlias", KEY_ALIAS,
+        "--ksPass", KEY_PASS, "--ksKeyPass", KEY_PASS, "--allowResign")
+    signed = os.path.join(OUT, name + "-aligned-signed.apk")
+    final = os.path.join(OUT, "zombielane-%s.apk" % name)
+    os.replace(signed, final)
+    if os.path.exists(signed + ".idsig"):
+        os.remove(signed + ".idsig")
+    print("Built", final)
+
+
+def main():
+    if len(sys.argv) != 2 or not os.path.isfile(sys.argv[1]):
+        sys.exit(__doc__)
+    apk = sys.argv[1]
+    if sha256(apk) != KNOWN_APK_SHA256:
+        print("Note: this APK is not the exact file the kit was tested with. "
+              "Continuing; the build stops safely if a patch does not fit.")
+    apktool, signer = fetch(APKTOOL), fetch(SIGNER)
+    if not os.path.exists(KEYSTORE):
+        # Your own key. Keep this file: future builds signed with it install
+        # over the top and keep your save.
+        run("keytool", "-genkeypair", "-keystore", KEYSTORE, "-alias", KEY_ALIAS, "-keyalg", "RSA",
+            "-keysize", "2048", "-validity", "36500", "-storepass", KEY_PASS, "-keypass", KEY_PASS,
+            "-dname", "CN=Zombie Lane community build")
+
+    shutil.rmtree(WORK, ignore_errors=True)
+    os.makedirs(OUT, exist_ok=True)
+    fixed, modded = os.path.join(WORK, "fixed"), os.path.join(WORK, "modded")
+    run("java", "-jar", apktool, "d", "-f", apk, "-o", fixed)
+    apply_fix(fixed)
+    put(fixed, "smali/com/dchoc/compat/Compat.smali", "fixed/Compat.smali")
+    shutil.copytree(fixed, modded)
+    apply_mod(modded)
+    build(fixed, "fixed", apktool, signer)
+    build(modded, "modded", apktool, signer)
+    shutil.rmtree(WORK, ignore_errors=True)
+    print("\nDone. Copy an APK from the 'output' folder to your phone and install it.")
+
+
+if __name__ == "__main__":
+    main()

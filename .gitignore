@@ -1,0 +1,6 @@
+tools/
+work/
+output/
+*.apk
+*.jks
+__pycache__/
