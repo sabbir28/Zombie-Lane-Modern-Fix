@@ -196,16 +196,20 @@ def apply_fix(root):
          'android:theme="@style/ZombieLaneTheme" android:label="@string/app_name" android:name=".DCiDead" ')
     edit(root, M, '<receiver android:name=".BillingReceiver">',
          '<receiver android:exported="false" android:name=".BillingReceiver">')
-    #  - Apache HTTP left Android's built-in classes (Android 9); the game's
-    #    SDKs still use it. Plain-http blocking (Android 9) is turned off to
+    #  - Apache HTTP and JUnit left Android's built-in classes (Android 9);
+    #    the game's SDKs still use them (PayPal's start-up code calls JUnit). Plain-http blocking (Android 9) is turned off to
     #    keep the same instant offline fallback for the dead servers.
     edit(root, M, '<application android:debuggable="false" ',
          '<application android:usesCleartextTraffic="true" android:debuggable="false" ')
     edit(root, M, '    </application>\n',
          '        <uses-library android:name="org.apache.http.legacy" android:required="false"/>\n'
+         '        <uses-library android:name="android.test.base" android:required="false"/>\n'
          '    </application>\n')
-    #  - Reminder notifications need a runtime permission (Android 13); Compat
-    #    asks for it once.
+    #  - Reminder notifications need a permission on Android 13+. Declare it
+    #    so players can switch reminders on in Android's app settings. The
+    #    game isn't asked to request it: the request's see-through dialog
+    #    pauses the game in a way its screen code can't recover from (black
+    #    screen).
     edit(root, M, '    <uses-permission android:name="android.permission.INTERNET"/>\n',
          '    <uses-permission android:name="android.permission.INTERNET"/>\n'
          '    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>\n')
@@ -232,6 +236,27 @@ def apply_fix(root):
         r"Landroid/content/BroadcastReceiver;Landroid/content/IntentFilter;)Landroid/content/Intent;", t))
     if n != 6:
         sys.exit("ERROR: expected 6 registerReceiver calls, found %d" % n)
+    #  - android.util.FloatMath is a hidden API now; use java.lang.Math.
+    n = edit_all_smali(root, lambda t: (t.replace("Landroid/util/FloatMath;->sqrt(F)F",
+                                                  "Lcom/dchoc/compat/Compat;->sqrt(F)F"),
+                                        t.count("Landroid/util/FloatMath;->sqrt(F)F")))
+    if n != 1:
+        sys.exit("ERROR: expected 1 FloatMath call, found %d" % n)
+
+    # The analytics thread retries the dead "federal" server in a loop with no
+    # pause, burning a whole CPU core forever. Its data has nowhere to go, so
+    # the thread now ends as soon as it starts.
+    edit(root, S + "amagicbox/AMagicBox$FederalJobsProcessor.smali",
+         ".method public run()V\n    .locals 5\n",
+         ".method public run()V\n    .locals 5\n\n    return-void\n")
+
+    # Loading freeze (about 1 launch in 3 on fast phones): the loader queues a
+    # texture, then waits for the GL thread to load it, but the GL thread only
+    # runs when a frame is requested and nothing requests one while the loader
+    # waits. The wait loop now asks for a frame each time round.
+    edit(root, "smali/javax/microedition/lcdui/DCRenderer.smali",
+         "    if-lez v0, :cond_0\n\n    const-wide/16 v0, 0x32\n",
+         "    if-lez v0, :cond_0\n\n    invoke-static {}, Lcom/dchoc/compat/Compat;->wakeRenderer()V\n\n    const-wide/16 v0, 0x32\n")
 
     # 7. The video-ad network is gone, so the "FREE" button on the right of the
     #    main screen and the "FREE CASH" offer in the Market (product 8) only

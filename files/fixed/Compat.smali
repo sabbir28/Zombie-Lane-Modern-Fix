@@ -10,11 +10,12 @@
 #  - isAllJoynAvailable(): local Wi-Fi multiplayer needs 32-bit-only native
 #    libraries. Only start that service if the library can actually load.
 #  - onActivityCreate(): keep the main-thread networking rules the game was
-#    written for (targetSdk 9), register a notification channel (API 26+) and
-#    ask for the notification permission (Android 13+ needs it at runtime).
+#    written for (targetSdk 9) and register a notification channel (API 26+).
 #  - getActivity/getBroadcast/getService/getActivities(): Android 12+ rejects
 #    a PendingIntent that doesn't say whether it is mutable. Every caller is
 #    redirected here; unless the caller chose, it is made immutable.
+#  - sqrt(): android.util.FloatMath was removed from the public API in
+#    Android 6 and is now a hidden API; use java.lang.Math instead.
 #  - registerReceiver(): Android 14+ requires receivers registered in code to
 #    say whether other apps may reach them. Every caller is redirected here and
 #    keeps the old behaviour (exported).
@@ -147,50 +148,6 @@
     :goto_channel
     invoke-static {p0}, Lcom/dchoc/compat/Compat;->ensureNotificationChannel(Landroid/content/Context;)V
 
-    invoke-static {p0}, Lcom/dchoc/compat/Compat;->requestNotificationPermission(Landroid/content/Context;)V
-
-    return-void
-.end method
-
-.method public static requestNotificationPermission(Landroid/content/Context;)V
-    .locals 4
-
-    sget v0, Landroid/os/Build$VERSION;->SDK_INT:I
-
-    const/16 v1, 0x21
-
-    if-lt v0, v1, :cond_0
-
-    instance-of v0, p0, Landroid/app/Activity;
-
-    if-eqz v0, :cond_0
-
-    const-string v0, "android.permission.POST_NOTIFICATIONS"
-
-    :try_start_0
-    invoke-virtual {p0, v0}, Landroid/content/Context;->checkSelfPermission(Ljava/lang/String;)I
-
-    move-result v1
-
-    if-eqz v1, :cond_0
-
-    const/4 v1, 0x1
-
-    new-array v1, v1, [Ljava/lang/String;
-
-    const/4 v2, 0x0
-
-    aput-object v0, v1, v2
-
-    check-cast p0, Landroid/app/Activity;
-
-    const/16 v3, 0x5a1
-
-    invoke-virtual {p0, v1, v3}, Landroid/app/Activity;->requestPermissions([Ljava/lang/String;I)V
-    :try_end_0
-    .catch Ljava/lang/Throwable; {:try_start_0 .. :try_end_0} :cond_0
-
-    :cond_0
     return-void
 .end method
 
@@ -373,4 +330,39 @@
     const/4 v0, 0x0
 
     return-object v0
+.end method
+
+# Asks the GL thread to draw a frame, so it loads any queued textures. A frame
+# requested this way draws nothing else (the game's paint flag is not set).
+.method public static wakeRenderer()V
+    .locals 1
+
+    :try_start_0
+    invoke-static {}, Ljavax/microedition/lcdui/Displayable;->getView()Ljavax/microedition/lcdui/IDCView;
+
+    move-result-object v0
+
+    if-eqz v0, :cond_0
+
+    invoke-interface {v0}, Ljavax/microedition/lcdui/IDCView;->doRequestRender()V
+    :try_end_0
+    .catch Ljava/lang/Throwable; {:try_start_0 .. :try_end_0} :catch_0
+
+    :cond_0
+    :catch_0
+    return-void
+.end method
+
+.method public static sqrt(F)F
+    .locals 2
+
+    float-to-double v0, p0
+
+    invoke-static {v0, v1}, Ljava/lang/Math;->sqrt(D)D
+
+    move-result-wide v0
+
+    double-to-float v0, v0
+
+    return v0
 .end method
