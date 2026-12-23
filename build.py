@@ -10,10 +10,11 @@ Turns YOUR OWN copy of the original Zombie Lane 1.0.33 APK into:
 No game files are included in this kit. Needs Python 3.8+ and Java 11+.
 
 Usage:  put the APK in this folder and run build.bat (Windows) or
-        python3 build.py (Mac/Linux). You can also pass the APK's path:
-        python3 build.py "path/to/Zombie Lane_1.0.33.apk"
+        python3 build.py (Mac/Linux). Add --fullscreen to opt into immersive
+        fullscreen and display-cutout handling. You can also pass the APK path:
+        python3 build.py [--fullscreen] "path/to/Zombie Lane_1.0.33.apk"
 """
-import hashlib, os, re, shutil, subprocess, sys, urllib.request
+import argparse, hashlib, os, re, shutil, subprocess, sys, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOLS = os.path.join(HERE, "tools")
@@ -74,6 +75,19 @@ def edit(root, rel, old, new):
         f.write(text.replace(old, new))
 
 
+def edit_variants(root, rel, variants):
+    """Replace exactly one of several known forms of a text block."""
+    path = os.path.join(root, rel)
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    matches = [(old, new) for old, new in variants if text.count(old) == 1]
+    if len(matches) != 1:
+        sys.exit("ERROR: patch does not fit %s - unsupported source variant" % rel)
+    old, new = matches[0]
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text.replace(old, new))
+
+
 def edit_all_smali(root, func):
     """Run func(text) -> (text, count) over every smali file; return total count."""
     total = 0
@@ -98,13 +112,15 @@ def put(root, rel, src_name, append_name=None):
     with open(os.path.join(HERE, "files", src_name), encoding="utf-8") as f:
         text = f.read()
     if append_name:
-        with open(os.path.join(HERE, "files", append_name), encoding="utf-8") as f:
-            text += f.read()
+        append_names = (append_name,) if isinstance(append_name, str) else append_name
+        for name in append_names:
+            with open(os.path.join(HERE, "files", name), encoding="utf-8") as f:
+                text += f.read()
     with open(dst, "w", encoding="utf-8") as f:
         f.write(text)
 
 
-def apply_fix(root):
+def apply_fix(root, fullscreen=False):
     """Root-cause fixes so the 2012 game installs and runs on current Android."""
     S = "smali/com/dchoc/"
 
@@ -112,8 +128,19 @@ def apply_fix(root):
     #    Play Protect warns "built for an older version of Android" when the
     #    target is more than 2 levels below the phone's. Step 6 makes the game
     #    follow the rules that come with this target.
-    edit(root, "apktool.yml", "sdkInfo:\n  minSdkVersion: 9\n",
-         "sdkInfo:\n  minSdkVersion: 16\n  targetSdkVersion: 35\n")
+    apktool_yml = os.path.join(root, "apktool.yml")
+    with open(apktool_yml, encoding="utf-8") as f:
+        metadata = f.read()
+    sdk_info = (
+        "sdkInfo:\n  minSdkVersion: 9\n",
+        "sdkInfo:\n  minSdkVersion: 14\n  targetSdkVersion: 14\n",
+    )
+    matching_sdk_info = [block for block in sdk_info if metadata.count(block) == 1]
+    if len(matching_sdk_info) != 1:
+        sys.exit("ERROR: patch does not fit apktool.yml - unsupported SDK metadata")
+    with open(apktool_yml, "w", encoding="utf-8") as f:
+        f.write(metadata.replace(matching_sdk_info[0],
+                                 "sdkInfo:\n  minSdkVersion: 16\n  targetSdkVersion: 35\n"))
 
     # 2. The only native code is 32-bit AllJoyn (local Wi-Fi multiplayer). It
     #    blocks install on 64-bit-only phones, so remove it and only start that
@@ -136,8 +163,15 @@ def apply_fix(root):
                   "Ljava/lang/String;" % (m.group(1), m.group(2)), t))
     if n != 13:
         sys.exit("ERROR: expected 13 phone-ID calls, found %d" % n)
-    edit(root, "AndroidManifest.xml",
-         '    <uses-permission android:name="android.permission.READ_PHONE_STATE"/>\n', "")
+    manifest = os.path.join(root, "AndroidManifest.xml")
+    with open(manifest, encoding="utf-8") as f:
+        manifest_text = f.read()
+    phone_state_permission = '    <uses-permission android:name="android.permission.READ_PHONE_STATE"/>\n'
+    if manifest_text.count(phone_state_permission) > 1:
+        sys.exit("ERROR: unexpected duplicate READ_PHONE_STATE permissions in AndroidManifest.xml")
+    if phone_state_permission in manifest_text:
+        with open(manifest, "w", encoding="utf-8") as f:
+            f.write(manifest_text.replace(phone_state_permission, ""))
 
     # 4. Keep the main-thread networking rules the game was written for, and
     #    add the Compat layer + a notification receiver rebuilt on current APIs
@@ -146,6 +180,21 @@ def apply_fix(root):
          "    invoke-super {p0, p1}, Landroid/app/Activity;->onCreate(Landroid/os/Bundle;)V\n\n",
          "    invoke-super {p0, p1}, Landroid/app/Activity;->onCreate(Landroid/os/Bundle;)V\n\n"
          "    invoke-static {p0}, Lcom/dchoc/compat/Compat;->onActivityCreate(Landroid/content/Context;)V\n\n")
+    if fullscreen:
+        edit(root, "smali/javax/microedition/midlet/MIDlet.smali",
+             ".method protected onResume()V\n",
+             ".method public onWindowFocusChanged(Z)V\n    .locals 0\n\n"
+             "    invoke-super {p0, p1}, Landroid/app/Activity;->onWindowFocusChanged(Z)V\n\n"
+             "    if-eqz p1, :cond_immersive_done\n\n"
+             "    invoke-static {p0}, Lcom/dchoc/compat/Compat;->applyImmersiveMode(Landroid/app/Activity;)V\n\n"
+             "    :cond_immersive_done\n    return-void\n.end method\n\n"
+             ".method protected onResume()V\n")
+        edit(root, "smali/javax/microedition/midlet/MIDlet.smali",
+             '    const-string v1, "MIDlet.onResume"\n\n'
+             "    invoke-static {v0, v1}, Landroid/util/Log;->i(Ljava/lang/String;Ljava/lang/String;)I\n\n",
+             '    const-string v1, "MIDlet.onResume"\n\n'
+             "    invoke-static {v0, v1}, Landroid/util/Log;->i(Ljava/lang/String;Ljava/lang/String;)I\n\n"
+             "    invoke-static {p0}, Lcom/dchoc/compat/Compat;->applyImmersiveMode(Landroid/app/Activity;)V\n\n")
     put(root, S + "idead/notifications/LocalNotificationReceiver.smali", "fixed/LocalNotificationReceiver.smali")
 
     # 5. Digital Chocolate's servers are gone. Point them at the phone's own
@@ -190,17 +239,32 @@ def apply_fix(root):
     #  - The game draws its own full-screen layout, so opt out of the forced
     #    edge-to-edge drawing of Android 15 (theme below), keeping the screen
     #    exactly as before.
-    edit(root, M, '<activity android:configChanges="keyboard|keyboardHidden|orientation" '
-                  'android:label="@string/app_name" android:name=".DCiDead" ',
+    edit_variants(root, M, (
+        ('<activity android:configChanges="keyboard|keyboardHidden|orientation" '
+         'android:label="@string/app_name" android:name=".DCiDead" ',
          '<activity android:configChanges="keyboard|keyboardHidden|orientation" android:exported="true" '
-         'android:theme="@style/ZombieLaneTheme" android:label="@string/app_name" android:name=".DCiDead" ')
-    edit(root, M, '<receiver android:name=".BillingReceiver">',
-         '<receiver android:exported="false" android:name=".BillingReceiver">')
+         'android:theme="@style/ZombieLaneTheme" android:label="@string/app_name" android:name=".DCiDead" '),
+        ('<activity android:configChanges="keyboard|keyboardHidden|orientation" '
+         'android:label="@string/app_name" android:name="com.dchoc.DCiDead" ',
+         '<activity android:configChanges="keyboard|keyboardHidden|orientation" android:exported="true" '
+         'android:theme="@style/ZombieLaneTheme" android:label="@string/app_name" '
+         'android:name="com.dchoc.DCiDead" '),
+    ))
+    edit_variants(root, M, (
+        ('<receiver android:name=".BillingReceiver">',
+         '<receiver android:exported="false" android:name=".BillingReceiver">'),
+        ('<receiver android:name="com.dchoc.BillingReceiver">',
+         '<receiver android:exported="false" android:name="com.dchoc.BillingReceiver">'),
+    ))
     #  - Apache HTTP and JUnit left Android's built-in classes (Android 9);
     #    the game's SDKs still use them (PayPal's start-up code calls JUnit). Plain-http blocking (Android 9) is turned off to
     #    keep the same instant offline fallback for the dead servers.
-    edit(root, M, '<application android:debuggable="false" ',
-         '<application android:usesCleartextTraffic="true" android:debuggable="false" ')
+    edit_variants(root, M, (
+        ('<application android:debuggable="false" ',
+         '<application android:usesCleartextTraffic="true" android:debuggable="false" '),
+        ('<application android:debuggable="true" ',
+         '<application android:usesCleartextTraffic="true" android:debuggable="false" '),
+    ))
     edit(root, M, '    </application>\n',
          '        <uses-library android:name="org.apache.http.legacy" android:required="false"/>\n'
          '        <uses-library android:name="android.test.base" android:required="false"/>\n'
@@ -270,10 +334,13 @@ def apply_fix(root):
          "    const/16 v5, 0x8\n\n    if-eq v4, v5, :goto_1\n\n")
 
 
-def apply_mod(root):
+def apply_mod(root, fullscreen=False):
     """Cheats for an abandoned game whose shop and friends are gone."""
     S = "smali/com/dchoc/idead/"
-    put(root, "smali/com/dchoc/compat/Compat.smali", "fixed/Compat.smali", "modded/Compat-mod-addon.smali")
+    compat_addons = ["modded/Compat-mod-addon.smali"]
+    if fullscreen:
+        compat_addons.append("fixed/FullscreenCompat.smali")
+    put(root, "smali/com/dchoc/compat/Compat.smali", "fixed/Compat.smali", compat_addons)
     put(root, "smali/com/dchoc/compat/Compat$DailyGiftToast.smali", "modded/DailyGiftToast.smali")
 
     # Unlimited energy, and the daily Cash gift runs from the profile tick.
@@ -339,12 +406,12 @@ def build(src_dir, name, apktool, signer):
     print("Built", final)
 
 
-def find_apk():
+def find_apk(apk_path=None):
     """The APK passed on the command line, or the one sitting next to this script."""
-    if len(sys.argv) > 1:
-        if os.path.isfile(sys.argv[1]):
-            return sys.argv[1]
-        sys.exit("Can't find the file %s" % sys.argv[1])
+    if apk_path:
+        if os.path.isfile(apk_path):
+            return apk_path
+        sys.exit("Can't find the file %s" % apk_path)
     apks = [os.path.join(HERE, f) for f in sorted(os.listdir(HERE)) if f.lower().endswith(".apk")]
     if len(apks) == 1:
         return apks[0]
@@ -358,12 +425,23 @@ def find_apk():
              "here and run build again:\n  " + "\n  ".join(os.path.basename(a) for a in apks))
 
 
+def parse_args():
+    parser = argparse.ArgumentParser(description="Build fixed and modded Zombie Lane APKs.")
+    parser.add_argument("--fullscreen", action="store_true",
+                        help="opt into immersive fullscreen and display-cutout handling")
+    parser.add_argument("apk", nargs="?", help="path to your Zombie Lane APK")
+    return parser.parse_args()
+
+
 def main():
+    args = parse_args()
     if shutil.which("java") is None or shutil.which("keytool") is None:
         sys.exit("Java isn't installed (or isn't on PATH). Install it from https://adoptium.net/ "
                  "and run build again.")
-    apk = find_apk()
+    apk = find_apk(args.apk)
     print("Using", os.path.basename(apk))
+    if args.fullscreen:
+        print("Optional immersive fullscreen and cutout patch enabled.")
     if sha256(apk) != KNOWN_APK_SHA256:
         print("Note: this APK is not the exact file the kit was tested with. "
               "Continuing; the build stops safely if a patch does not fit.")
@@ -379,10 +457,11 @@ def main():
     os.makedirs(OUT, exist_ok=True)
     fixed, modded = os.path.join(WORK, "fixed"), os.path.join(WORK, "modded")
     run("java", "-jar", apktool, "d", "-f", "-p", FRAMEWORK, apk, "-o", fixed)
-    apply_fix(fixed)
-    put(fixed, "smali/com/dchoc/compat/Compat.smali", "fixed/Compat.smali")
+    apply_fix(fixed, args.fullscreen)
+    fullscreen_addons = ["fixed/FullscreenCompat.smali"] if args.fullscreen else None
+    put(fixed, "smali/com/dchoc/compat/Compat.smali", "fixed/Compat.smali", fullscreen_addons)
     shutil.copytree(fixed, modded)
-    apply_mod(modded)
+    apply_mod(modded, args.fullscreen)
     build(fixed, "fixed", apktool, signer)
     build(modded, "modded", apktool, signer)
     shutil.rmtree(WORK, ignore_errors=True)
